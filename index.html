@@ -580,8 +580,9 @@ function update() {
       const p2 = pick2();
       o.el.classList.toggle("hidden", !p2);
       if (!p2) { if (state.pickup === o) state.pickup = null; o.input.checked = false; return; }
-      o.text.textContent = p2.dayName + " " + cfg().pickupStyle;
-      o.small.textContent = fmtDate(p2.date) + " · " + p2.time + " in " + cfg().location + " · " + o.note;
+      // Settings tab can override the title ("Second pickup name") and the location ("Second pickup location"); blank = the normal text
+      o.text.textContent = p2.title || (p2.dayName + " " + cfg().pickupStyle);
+      o.small.textContent = fmtDate(p2.date) + " · " + p2.time + " in " + (p2.location || cfg().location) + " · " + o.note;
       return;
     }
     const cc = cfg();
