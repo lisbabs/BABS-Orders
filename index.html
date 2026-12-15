@@ -149,6 +149,7 @@
         </div>
       </div>
     </div>
+    <div class="vip-msg hidden" id="creditMsg"></div>
     <div class="card" id="pickupCard">
       <div class="step">Step 2</div>
       <div class="notice hidden" id="weekNote" style="margin-top:10px"></div>
@@ -180,6 +181,7 @@
       <div class="step">Step 5</div>
       <h2>Payment Method Acknowledgement <span class="req">*</span></h2>
       <p class="hint">Not needed if you're only submitting a custom request. I'll reach out about payment once it's confirmed.</p>
+      <div class="notice hidden" id="creditPay" style="margin-top:10px;font-size:.92rem"></div>
       <div class="pickups" id="payments"></div>
       <div id="tipWrap">
       <div class="pickups">
@@ -250,7 +252,7 @@ const money = (n) => CONFIG.currency + n.toFixed(2);
 const DEMO = CONFIG.scriptUrl.startsWith("PASTE_");
 
 const TIP_PRESETS = [1, 2, 3];
-const state = { tipOn: false, tipChoice: null, vipPct: 0, discSeq: 0, optedIn: false, optSeq: 0, pickup: null, payment: null, giftSel: new Set(), giftSig: null, qty: {}, menuSig: null,
+const state = { credit: 0, custName: "", due: 0, creditUsed: 0, tipOn: false, tipChoice: null, vipPct: 0, discSeq: 0, optedIn: false, optSeq: 0, pickup: null, payment: null, giftSel: new Set(), giftSig: null, qty: {}, menuSig: null,
                 status: { capacity: {}, used: {}, pickupDate: "", menu: [] }, refs: {} };
 
 function h(tag, props, ...kids) {
@@ -302,6 +304,8 @@ const unitPrice = (it) => {
   if (p === (it.pct || 0) && typeof it.salePrice === "number") return it.salePrice;
   return roundC(it.price * (1 - p / 100));
 };
+// BABS Bakery Credit (Customers tab): covers as much of the order total as it can. The server re-checks all of this.
+const creditBal = () => state.credit > 0 ? state.credit : 0;
 const fmtPct = (n) => String(Math.round(n * 100) / 100); // 10 -> "10", 12.5 -> "12.5"
 
 // Shows/hides the tip options to match state.tipOn, and clears the choice when the tip is turned off.
@@ -704,6 +708,31 @@ function update() {
   note.textContent = saved > 0
     ? "You save " + money(saved) + (incl.length ? " · incl. " + incl.join(" + ") : "")
     : (incl.length ? "Includes " + incl.join(" + ") : "Order total");
+
+  // BABS Bakery Credit: welcome box, amount due today, and the payment step
+  const bal = creditBal(), full = roundC(roundC(total) + fee + tip);
+  const cu = roundC(Math.min(bal, full)), due = roundC(full - cu);
+  state.creditUsed = cu; state.due = due;
+  const cb = $("creditMsg"); cb.textContent = "";
+  if (bal > 0) {
+    cb.append(h("div", {}, "Welcome back" + (state.custName ? " " + state.custName : "") + "! Your BABS Bakery Credit balance is " + money(bal) + "."));
+    if (cu > 0) cb.append(h("div", { style: "font-weight:400;font-size:.88rem;margin-top:4px" },
+      money(cu) + " will be used on this order, leaving " + money(roundC(bal - cu)) + "."));
+  }
+  cb.classList.toggle("hidden", !(bal > 0));
+  if (cu > 0) {
+    $("total").textContent = money(due);
+    $("wasTotal").textContent = money(full);
+    $("totalBox").classList.add("saving");
+    note.classList.add("save");
+    note.textContent = "Due today · " + money(cu) + " credit applied" + (saved > 0 ? " · you save " + money(saved) : "");
+  }
+  const paidByCredit = cu > 0 && due === 0;
+  const cp = $("creditPay");
+  cp.textContent = paidByCredit ? "✅ Paid in full with your BABS Bakery Credit. No payment method needed."
+    : cu > 0 ? "Your " + money(cu) + " BABS Bakery Credit is applied. Please choose how you'll pay the remaining " + money(due) + "." : "";
+  cp.classList.toggle("hidden", !cu);
+  $("payments").classList.toggle("hidden", paidByCredit);
 }
 
 function showErr(t) { const e = $("err"); e.textContent = t; e.classList.remove("hidden"); e.scrollIntoView({ behavior: "smooth", block: "center" }); }
@@ -726,7 +755,8 @@ async function submit() {
   const phone = $("f-phone").value.trim();
   if (phone.replace(/\D/g, "").length < 10) return showErr("Please enter a phone number with area code so I can reach you.");
 
-  if (lines.length && !state.payment) return showErr("Please choose a payment method.");
+  update(); // make sure the credit / amount due are current
+  if (lines.length && state.due > 0 && !state.payment) return showErr(state.creditUsed > 0 ? "Please choose how you'll pay the remaining " + money(state.due) + "." : "Please choose a payment method.");
   if (state.pickup.id === "Other" && !$("f-notes").value.trim()) return showErr("For a custom pickup, please add your preferred date and time in the Special Notes section.");
 
   if (state.tipOn && state.tipChoice === "custom" && $("f-tip").value.trim() && !(parseFloat($("f-tip").value) > 0)) return showErr("Please enter a valid tip amount, or choose a different tip option.");
@@ -737,12 +767,12 @@ async function submit() {
   const btn = $("submit"); btn.disabled = true; btn.textContent = "Sending…";
   const payload = { name, email, phone, notes: $("f-notes").value.trim(),
                     pickup: state.pickup.id, pickupDate: activeDate() || "",
-                    payment: state.payment || "None yet (custom request)", customRequest: customReq,
+                    payment: state.due === 0 && state.creditUsed > 0 ? "BABS Bakery Credit" : (state.payment || "None yet (custom request)"), customRequest: customReq,
                     whatsapp: state.optedIn ? "Already added" : ((document.querySelector("input[name=whatsapp]:checked") || {}).value || ""),
                     gift, giftMessage: gift ? $("f-giftmsg").value.trim() : "", tip, items: lines };
   try {
     let res;
-    if (DEMO) res = { ok: true, orderId: "DEMO", total: roundC(lines.reduce((s, l) => s + l.qty * l.price, 0) + giftFee + tip), savings: roundC(lines.reduce((s, l) => s + l.qty * (l.origPrice - l.price), 0)), giftFee, tip, pickupDate: "" };
+    if (DEMO) res = { ok: true, orderId: "DEMO", creditUsed: 0, total: roundC(lines.reduce((s, l) => s + l.qty * l.price, 0) + giftFee + tip), savings: roundC(lines.reduce((s, l) => s + l.qty * (l.origPrice - l.price), 0)), giftFee, tip, pickupDate: "" };
     else {
       // text/plain avoids a CORS preflight, which Apps Script can't answer
       const r = await fetch(CONFIG.scriptUrl, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(payload) });
@@ -751,6 +781,7 @@ async function submit() {
     if (!res.ok) {
       if (res.status) state.status = res.status;
       update();
+      checkDiscount(); // the credit balance may have changed: refresh it
       showErr(res.error || "Something went wrong. Please try again.");
       btn.disabled = false; btn.textContent = "Place order"; return;
     }
@@ -767,16 +798,19 @@ function finish(p, res) {
   const oid = res.orderId ? " (#" + res.orderId + ")" : "";
   const row = (a, b, style) => h("div", style ? { style } : {}, h("span", {}, a), h("span", {}, b));
   const customOnly = !!res.customOnly;
+  const cUsed = res.creditUsed > 0 ? res.creditUsed : 0, due = res.due !== undefined ? res.due : res.total;
+  const paidByCredit = cUsed > 0 && due === 0;
   const doneMsg = p.pickup === "Other"
     ? "Your custom pickup request is in" + oid + ". It isn't confirmed yet. I'll review it and reach out to you, and I'll do my best to make it work!"
     : customOnly
       ? "Your custom request is in" + oid + ". It isn't confirmed yet. I'll review it and reach out to let you know if I can make it happen. Nothing is due until then!"
-      : "Your order is in" + oid + ". You'll get a message (WhatsApp or email) with payment details. Your order is officially locked in once payment is received." +
+      : (paidByCredit ? "Your order is in" + oid + ". It's paid in full with your BABS Bakery Credit, so nothing is due. See you at pickup!"
+        : "Your order is in" + oid + ". You'll get a message (WhatsApp or email) with payment details" + (cUsed > 0 ? " for the remaining " + money(due) : "") + ". Your order is officially locked in once payment is received.") +
         (p.customRequest ? " Your custom request isn't confirmed yet. I'll reach out to let you know if I can make it happen." : "");
   d.append(h("h2", {}, "Thank you, " + p.name.split(" ")[0] + "!"),
     h("div", {}, doneMsg),
     res.emailSent ? h("div", { style: "margin-top:8px;color:var(--muted);font-size:.9rem" }, "A confirmation email was sent to " + p.email + ". If you don't see it, please check your spam folder.") : "",
-    /^venmo/i.test(p.payment) && cfg().venmoUrl && res.total > 0 ? h("div", { class: "no-print", style: "margin-top:14px" },
+    /^venmo/i.test(p.payment) && cfg().venmoUrl && due > 0 ? h("div", { class: "no-print", style: "margin-top:14px" },
       h("a", { href: cfg().venmoUrl, target: "_blank", rel: "noopener", style: "color:var(--accent-dark);font-weight:600" }, "Click here"),
       " to pay for your order through Venmo.") : "",
     h("div", { class: "sum" },
@@ -791,8 +825,11 @@ function finish(p, res) {
       res.savings > 0 ? h("div", { class: "save" }, h("span", {}, "You saved"), h("span", {}, "−" + money(res.savings))) : "",
       res.vip ? h("div", { style: "justify-content:flex-end;color:#2e7d32;font-size:.82rem;font-weight:600" }, h("span", {}, "💛 Receiving friends & family discount")) : "",
       row("Total", money(res.total), "border-top:1px solid var(--line);margin-top:6px;padding-top:6px;font-weight:700"),
+      cUsed > 0 ? row("BABS Bakery Credit applied", "−" + money(cUsed), "color:#2e7d32;font-weight:600") : "",
+      cUsed > 0 ? row("Due today", money(due), "font-weight:700") : "",
+      cUsed > 0 ? row("Credit balance remaining", money(res.creditLeft || 0), "color:var(--muted)") : "",
       row("Pickup", p.pickup !== "Other" && !customOnly ? dayName(res.pickupDate) + (res.pickupDate ? " (" + fmtDate(res.pickupDate) + ")" : "") + (res.pickupTime ? ", " + res.pickupTime : "") : "Custom (see notes below)", "font-weight:700;margin-top:6px"),
-      customOnly ? "" : row("Payment", p.payment, "color:var(--muted)"),
+      customOnly ? "" : row("Payment", paidByCredit ? "Paid in full with BABS Bakery Credit" : p.payment, "color:var(--muted)"),
       p.notes ? h("div", { style: "flex-direction:column;gap:2px;color:var(--muted)" },
         h("span", {}, "Special Notes Or Requests"),
         h("span", { style: "text-align:left;white-space:pre-wrap;color:var(--ink)" }, p.notes)) : ""),
@@ -828,15 +865,20 @@ async function checkDiscount() {
   const phone = $("f-phone").value.trim();
   const ok = phone.replace(/\D/g, "").length >= 10;
   const seq = ++state.discSeq;
-  let pct = 0;
+  let pct = 0, credit = 0, name = "";
   if (ok) {
     try {
       const r = await fetch(CONFIG.scriptUrl + "?action=discount&phone=" + encodeURIComponent(phone));
-      pct = Number((await r.json()).discount) || 0;
-    } catch (e) { pct = 0; }
+      const j = await r.json();
+      pct = Number(j.discount) || 0;
+      credit = Math.max(0, Number(j.credit) || 0); // also brings back the BABS Bakery Credit balance
+      name = String(j.name || "");
+    } catch (e) { pct = 0; credit = 0; name = ""; }
   }
   if (seq !== state.discSeq) return; // a newer lookup is already running
-  if (pct !== state.vipPct) { state.vipPct = pct; update(); }
+  if (pct !== state.vipPct || credit !== state.credit || name !== state.custName) {
+    state.vipPct = pct; state.credit = credit; state.custName = name; update();
+  }
 }
 let discTimer;
 $("f-phone").addEventListener("input", () => { clearTimeout(discTimer); discTimer = setTimeout(checkDiscount, 400); });
