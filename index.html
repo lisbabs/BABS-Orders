@@ -104,6 +104,19 @@
   #tipOpts label{min-width:0;text-align:center;padding:10px 6px;font-weight:600}
   #tipOpts input{position:absolute;opacity:0;pointer-events:none}
   #tipBox{margin-top:12px}
+  /* ---- custom pickup calendar ---- */
+  .datebtn{width:100%;margin-top:6px;padding:11px 12px;border:1.5px solid var(--line);border-radius:10px;background:#fff;font-size:1rem;text-align:left;cursor:pointer;color:var(--ink)}
+  .datebtn.on{border-color:var(--accent);background:var(--warn-bg)}
+  .cal{margin-top:8px;border:1.5px solid var(--line);border-radius:12px;padding:10px;max-width:340px;background:#fff}
+  .cal-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-weight:600}
+  .cal-head button{border:0;background:none;font-size:1.4rem;color:var(--accent);cursor:pointer;padding:0 12px}
+  .cal-head button:disabled{opacity:.2;cursor:default}
+  .cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center}
+  .cal-grid .dow{font-size:.72rem;color:var(--muted);font-weight:600}
+  .cal-grid button{border:0;border-radius:8px;padding:8px 0;background:#fff;font-size:.9rem;cursor:pointer;color:var(--ink)}
+  .cal-grid button:hover:not(:disabled){background:var(--warn-bg)}
+  .cal-grid button:disabled{color:#c8c8c8;cursor:not-allowed}
+  .cal-grid button.sel{background:var(--accent);color:#fff}
   .hidden{display:none!important}
   @media print{
     body{background:#fff}
@@ -156,6 +169,13 @@
       <h2>Preferred Pickup Date &amp; Time Slot <span class="req">*</span></h2>
       <div class="notice hidden" id="closedMsg" style="margin-top:10px"></div>
       <div class="pickups" id="pickups"></div>
+      <div class="hidden" id="customWhen" style="margin-top:14px">
+        <div class="hint" style="margin-top:0"><strong>Custom pickup date <span class="req">*</span></strong></div>
+        <button type="button" class="datebtn" id="calBtn">📅 Choose a date</button>
+        <div class="cal hidden" id="cal"></div>
+        <div class="hint" style="margin-top:14px"><strong>Time of day <span class="req">*</span></strong></div>
+        <div class="pickups" id="windows" style="margin-top:6px"></div>
+      </div>
       <div class="notice hidden" id="skipNote" style="margin:12px 0 0;font-size:.88rem"></div>
       <div class="hint" id="pickupHint"></div>
     </div>
@@ -199,7 +219,7 @@
     <div class="card">
       <div class="step">Step 6 · Optional</div>
       <h2>Special Notes Or Requests</h2>
-      <p class="hint"><strong>Can't make the <span class="pickday">Wednesday</span> pickup window?</strong><br>Looking for a custom order/different drop day? Type your preferred date/time or specific request here! As I kick off BABS, I'm happy to accommodate custom orders whenever my kitchen schedule allows.</p>
+      <p class="hint"><strong>Can't make the <span class="pickday">Wednesday</span> pickup window?</strong><br>Looking for a different drop day? Choose Custom Pickup Day / Time in Step 2 to pick your date and time, and add any details here! As I kick off BABS, I'm happy to accommodate custom orders whenever my kitchen schedule allows.</p>
       <p class="hint"><strong>Special Requests</strong><br>Have any special requests, scoring preferences, or notes for your order? Let me know below and I'll do my absolute best to accommodate you!</p>
       <div class="fields"><label><textarea id="f-notes" rows="4"></textarea></label></div>
       <div class="err hidden" id="err"></div>
@@ -233,7 +253,7 @@ const CONFIG = {
   pickupOptions: [
     { id: "Standard", label: "Porch Pickup", note: "limited weekly quantities", limited: true },
     { id: "Second", label: "Second Pickup", note: "limited weekly quantities", limited: true, second: true }, // only shows when a date is set in the sheet
-    { id: "Other",     label: "Custom Pickup Day / Time",        note: "Request only, not guaranteed. Add your preferred date/time in the Special Notes section", limited: false }
+    { id: "Other",     label: "Custom Pickup Day / Time",        note: "Request only, not guaranteed. Choose your preferred date and time below", limited: false }
   ],
   paymentOptions: [
     "Venmo Business @BeABlessingSourdough",
@@ -252,7 +272,7 @@ const money = (n) => CONFIG.currency + n.toFixed(2);
 const DEMO = CONFIG.scriptUrl.startsWith("PASTE_");
 
 const TIP_PRESETS = [1, 2, 3];
-const state = { credit: 0, custName: "", due: 0, creditUsed: 0, tipOn: false, tipChoice: null, vipPct: 0, discSeq: 0, optedIn: false, optSeq: 0, pickup: null, payment: null, giftSel: new Set(), giftSig: null, qty: {}, menuSig: null,
+const state = { customDate: "", customWindow: "", calOpen: false, calMonth: null, winSig: null, credit: 0, custName: "", due: 0, creditUsed: 0, tipOn: false, tipChoice: null, vipPct: 0, discSeq: 0, optedIn: false, optSeq: 0, pickup: null, payment: null, giftSel: new Set(), giftSig: null, qty: {}, menuSig: null,
                 status: { capacity: {}, used: {}, pickupDate: "", menu: [] }, refs: {} };
 
 function h(tag, props, ...kids) {
@@ -334,6 +354,74 @@ function tipAmt() {
   return roundC(Math.min(v, 500));
 }
 
+// ---------- Custom pickup calendar (dates and time windows come from the Settings tab) ----------
+const isoOf = (d) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+function calRange() {
+  const c = cfg(), t = new Date();
+  const add = (n) => isoOf(new Date(t.getFullYear(), t.getMonth(), t.getDate() + n));
+  return { min: c.customMin || add(Math.max(0, +c.cutoffDays || 0) + 1), max: c.customMax || add(60) };
+}
+// Can this date be chosen? (not too soon, not too far ahead, not a blocked day). The server checks this again.
+function dateOk(iso) {
+  const c = cfg(), r = calRange();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+  if (!m || iso < r.min || iso > r.max) return false;
+  if ((c.customBlockedDays || []).indexOf(new Date(+m[1], +m[2] - 1, +m[3]).getDay()) !== -1) return false;
+  return !(c.customBlockedRanges || []).some(x => iso >= x[0] && iso <= x[1]);
+}
+function renderCal() {
+  const cal = $("cal"); cal.textContent = "";
+  cal.classList.toggle("hidden", !state.calOpen);
+  if (!state.calOpen) return;
+  const r = calRange(), ym = (iso) => +iso.slice(0, 4) * 12 + (+iso.slice(5, 7) - 1);
+  if (!state.calMonth) state.calMonth = ym(state.customDate || r.min);
+  const y = Math.floor(state.calMonth / 12), mo = state.calMonth % 12;
+  const first = new Date(y, mo, 1), days = new Date(y, mo + 1, 0).getDate();
+  const prev = h("button", { type: "button", "aria-label": "Previous month" }, "‹");
+  const next = h("button", { type: "button", "aria-label": "Next month" }, "›");
+  prev.disabled = state.calMonth <= ym(r.min); next.disabled = state.calMonth >= ym(r.max);
+  prev.addEventListener("click", () => { state.calMonth--; renderCal(); });
+  next.addEventListener("click", () => { state.calMonth++; renderCal(); });
+  cal.append(h("div", { class: "cal-head" }, prev, h("span", {}, first.toLocaleDateString("en-US", { month: "long", year: "numeric" })), next));
+  const grid = h("div", { class: "cal-grid" });
+  ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].forEach(d => grid.append(h("div", { class: "dow" }, d)));
+  for (let i = 0; i < first.getDay(); i++) grid.append(h("div", {}));
+  for (let d = 1; d <= days; d++) {
+    const iso = isoOf(new Date(y, mo, d));
+    const b = h("button", { type: "button", class: iso === state.customDate ? "sel" : "" }, String(d));
+    b.disabled = !dateOk(iso);
+    b.addEventListener("click", () => { state.customDate = iso; state.calOpen = false; update(); });
+    grid.append(b);
+  }
+  cal.append(grid);
+}
+function renderWindows() {
+  const list = cfg().customWindows || ["Morning (9–12)", "Afternoon (12–3)", "Evening (3–6)"];
+  const sig = JSON.stringify(list);
+  if (sig !== state.winSig) {
+    state.winSig = sig;
+    if (list.indexOf(state.customWindow) < 0) state.customWindow = list.length === 1 ? list[0] : "";
+    const box = $("windows"); box.textContent = "";
+    list.forEach(w => {
+      const input = h("input", { type: "radio", name: "cwin", value: w });
+      input.addEventListener("change", () => { state.customWindow = w; update(); });
+      box.append(h("label", {}, input, w));
+    });
+  }
+  [...$("windows").children].forEach(l => { const i = l.querySelector("input"); i.checked = i.value === state.customWindow; l.classList.toggle("on", i.checked); });
+}
+function renderCustomWhen() {
+  const show = !!(state.pickup && !state.pickup.limited);
+  $("customWhen").classList.toggle("hidden", !show);
+  if (state.customDate && !dateOk(state.customDate)) state.customDate = ""; // became too soon or blocked
+  const b = $("calBtn");
+  b.textContent = state.customDate ? "📅 " + dayName(state.customDate) + ", " + fmtDate(state.customDate) + "  (change)" : "📅 Choose a date";
+  b.classList.toggle("on", !!state.customDate);
+  renderWindows();
+  if (!show) state.calOpen = false;
+  renderCal();
+}
+
 function plural(n, word) { return n + " " + word + (n === 1 ? "" : "s"); }
 
 async function loadStatus() {
@@ -411,6 +499,7 @@ function build() {
     menuOf().forEach(cat => cat.items.forEach(it => { for (let n = 1; n <= (state.qty[it.id] || 0); n++) state.giftSel.add(it.id + "#" + n); }));
     state.giftSig = null; update();
   });
+  $("calBtn").addEventListener("click", () => { state.calOpen = !state.calOpen; renderCal(); });
   $("f-custom").addEventListener("change", () => { state.customReq = $("f-custom").checked; update(); });
   $("f-gift").addEventListener("change", () => {
     $("giftFields").classList.toggle("hidden", !$("f-gift").checked);
@@ -651,6 +740,7 @@ function update() {
   if (state.pickup && state.pickup.limited && activeDate()) hint = dayName(activeDate()) + " pickup: " + fmtDate(activeDate()) + (activeTime() ? ", " + activeTime() : "") + ".";
   if (state.pickup && !state.pickup.limited) hint = "Custom requests aren't guaranteed. I'll review yours and reach out to confirm before anything is final.";
   $("pickupHint").textContent = hint;
+  renderCustomWhen();
 
   let total = 0, wasSum = 0;
   menuOf().forEach(cat => {
@@ -757,7 +847,10 @@ async function submit() {
 
   update(); // make sure the credit / amount due are current
   if (lines.length && state.due > 0 && !state.payment) return showErr(state.creditUsed > 0 ? "Please choose how you'll pay the remaining " + money(state.due) + "." : "Please choose a payment method.");
-  if (state.pickup.id === "Other" && !$("f-notes").value.trim()) return showErr("For a custom pickup, please add your preferred date and time in the Special Notes section.");
+  if (state.pickup.id === "Other") {
+    if (!state.customDate || !dateOk(state.customDate)) return showErr("Please choose your custom pickup date from the calendar in Step 2.");
+    if (!state.customWindow) return showErr("Please choose a time of day for your custom pickup in Step 2.");
+  }
 
   if (state.tipOn && state.tipChoice === "custom" && $("f-tip").value.trim() && !(parseFloat($("f-tip").value) > 0)) return showErr("Please enter a valid tip amount, or choose a different tip option.");
   const tip = tipAmt(); // already 0 for custom orders
@@ -767,6 +860,7 @@ async function submit() {
   const btn = $("submit"); btn.disabled = true; btn.textContent = "Sending…";
   const payload = { name, email, phone, notes: $("f-notes").value.trim(),
                     pickup: state.pickup.id, pickupDate: activeDate() || "",
+                    customDate: state.pickup.id === "Other" ? state.customDate : "", customWindow: state.pickup.id === "Other" ? state.customWindow : "",
                     payment: state.due === 0 && state.creditUsed > 0 ? "BABS Bakery Credit" : (state.payment || "None yet (custom request)"), customRequest: customReq,
                     whatsapp: state.optedIn ? "Already added" : ((document.querySelector("input[name=whatsapp]:checked") || {}).value || ""),
                     gift, giftMessage: gift ? $("f-giftmsg").value.trim() : "", tip, items: lines };
@@ -828,7 +922,8 @@ function finish(p, res) {
       cUsed > 0 ? row("BABS Bakery Credit applied", "−" + money(cUsed), "color:#2e7d32;font-weight:600") : "",
       cUsed > 0 ? row("Due today", money(due), "font-weight:700") : "",
       cUsed > 0 ? row("Credit balance remaining", money(res.creditLeft || 0), "color:var(--muted)") : "",
-      row("Pickup", p.pickup !== "Other" && !customOnly ? dayName(res.pickupDate) + (res.pickupDate ? " (" + fmtDate(res.pickupDate) + ")" : "") + (res.pickupTime ? ", " + res.pickupTime : "") : "Custom (see notes below)", "font-weight:700;margin-top:6px"),
+      row("Pickup", p.pickup === "Other" ? dayName(res.pickupDate || p.customDate) + " (" + fmtDate(res.pickupDate || p.customDate) + "), " + (res.pickupTime || p.customWindow) + " · custom request, pending my review"
+        : !customOnly ? dayName(res.pickupDate) + (res.pickupDate ? " (" + fmtDate(res.pickupDate) + ")" : "") + (res.pickupTime ? ", " + res.pickupTime : "") : "Custom (see notes below)", "font-weight:700;margin-top:6px"),
       customOnly ? "" : row("Payment", paidByCredit ? "Paid in full with BABS Bakery Credit" : p.payment, "color:var(--muted)"),
       p.notes ? h("div", { style: "flex-direction:column;gap:2px;color:var(--muted)" },
         h("span", {}, "Special Notes Or Requests"),
