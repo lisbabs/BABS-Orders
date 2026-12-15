@@ -811,11 +811,12 @@ function update() {
   }
   cb.classList.toggle("hidden", !(bal > 0));
   if (cu > 0) {
-    $("total").textContent = money(due);
-    $("wasTotal").textContent = money(full);
-    $("totalBox").classList.add("saving");
+    // line 1 (green): credit applied + savings. Line 2 (charcoal): Due today
+    $("total").textContent = "Due today " + money(due);
+    $("wasTotal").textContent = "";
+    $("totalBox").classList.remove("saving");
     note.classList.add("save");
-    note.textContent = "Due today · " + money(cu) + " credit applied" + (saved > 0 ? " · you save " + money(saved) : "");
+    note.textContent = money(cu) + " credit applied" + (saved > 0 ? " · you save " + money(saved) : "");
   }
   const paidByCredit = cu > 0 && due === 0;
   const cp = $("creditPay");
