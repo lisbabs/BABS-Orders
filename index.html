@@ -831,7 +831,9 @@ function showErr(t) { const e = $("err"); e.textContent = t; e.classList.remove(
 async function submit() {
   if (state.status.wedClosed && state.status.customClosed && !pick2()) return; // preview mode: orders are closed
   $("err").classList.add("hidden");
-  const name = $("f-name").value.trim(), email = $("f-email").value.trim();
+  // capitalize the first letter of each word ("lisa mowers" -> "Lisa Mowers"); the rest is left as typed (McDonald stays McDonald)
+  $("f-name").value = $("f-name").value.trim().replace(/(^|[\s-])(\S)/g, (m, a, b) => a + b.toUpperCase());
+  const name = $("f-name").value, email = $("f-email").value.trim();
   const lines = [];
   menuOf().forEach(cat => cat.items.forEach(it => {
     if (state.qty[it.id] > 0) lines.push({ id: it.id, category: cat.name, item: it.name, qty: state.qty[it.id], price: unitPrice(it), origPrice: it.price, pct: effPct(it),
@@ -931,7 +933,10 @@ function finish(p, res) {
         h("span", { style: "text-align:left;white-space:pre-wrap;color:var(--ink)" }, p.notes)) : ""),
     h("div", { class: "actions" },
       h("button", { class: "btn alt", type: "button", onclick: () => window.print() }, "Print receipt"),
-      h("a", { class: "btn", href: "https://babs.s.gy/order", target: "_top" }, "Place Another Order"),
+      h("a", { class: "btn", href: "https://babs.s.gy/order", target: "_top", onclick: () => {
+        // remember the contact details for the next order in THIS tab only (filled in once, then forgotten)
+        try { sessionStorage.setItem("babs_prefill", JSON.stringify({ name: p.name, email: p.email, phone: p.phone })); } catch (e) { /* storage blocked: fine */ }
+      } }, "Place Another Order"),
       h("a", { class: "btn alt", href: "https://babs.s.gy/menu", target: "_blank", rel: "noopener" }, "See BABS Menu")));
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
@@ -983,6 +988,15 @@ $("f-email").addEventListener("change", checkOptIn);
 $("f-phone").addEventListener("change", checkOptIn);
 
 build();
+// "Place Another Order": fill in the name, email and phone from the order just placed, then look up credit / discount / WhatsApp
+try {
+  const pf = JSON.parse(sessionStorage.getItem("babs_prefill") || "null");
+  sessionStorage.removeItem("babs_prefill");
+  if (pf) {
+    $("f-name").value = pf.name || ""; $("f-email").value = pf.email || ""; $("f-phone").value = pf.phone || "";
+    checkDiscount(); checkOptIn();
+  }
+} catch (e) { /* storage blocked: the form just starts empty */ }
 update();
 loadStatus().then(update);
 $("submit").addEventListener("click", submit);
