@@ -117,6 +117,12 @@
   .cal-grid button:hover:not(:disabled){background:var(--warn-bg)}
   .cal-grid button:disabled{color:#c8c8c8;cursor:not-allowed}
   .cal-grid button.sel{background:var(--accent);color:#fff}
+  /* ---- admin ordering (?admin) ---- */
+  .ovr{width:96px;padding:6px 8px;border:1.5px solid var(--accent);border-radius:8px;font:inherit;font-size:.9rem;margin-top:6px}
+  .xline{display:grid;grid-template-columns:1fr 64px 90px 34px;gap:8px;align-items:center;margin-top:8px}
+  .xline input{width:100%;padding:9px 10px;border:1.5px solid var(--line);border-radius:10px;font:inherit;font-size:.95rem}
+  .xline button{border:0;background:none;font-size:1.4rem;color:#b3261e;cursor:pointer}
+  body.admin .item.soldout .stepper{display:flex}
   .hidden{display:none!important}
   @media print{
     body{background:#fff}
@@ -129,6 +135,16 @@
 <div class="wrap" id="app">
   <img class="banner" src="banner.png" alt="Be A Blessing Sourdough: Where daily bread, wellness, &amp; faith come together">
   <div id="form">
+    <div class="card hidden" id="adminCard">
+      <div class="step">Admin</div>
+      <h2>Admin ordering</h2>
+      <div id="adminLock" class="fields">
+        <label>Admin PIN<input id="f-pin" type="password" autocomplete="off"></label>
+        <button type="button" class="go" id="pinBtn" style="justify-self:start">Unlock</button>
+        <div class="err hidden" id="pinErr" style="margin-top:0">That PIN didn't work.</div>
+      </div>
+      <div class="hint hidden" id="adminOn">✅ Admin mode is on. Email and phone are optional. You can type a price on any item, add custom lines, go over capacity (you'll get a warning), and choose Gifted or Cash at pickup. Custom pickup dates have no blocked days or 48-hour cutoff.</div>
+    </div>
     <div class="sale-banner hidden" id="saleBanner"></div>
     <div class="notice hidden" id="notice"></div>
     <div class="card intro">
@@ -180,6 +196,12 @@
       <div class="hint" id="pickupHint"></div>
     </div>
     <div id="cats"><div class="card"><div class="step">Step 3</div><div class="hint">Loading the menu…</div></div></div>
+    <div class="card hidden" id="extraCard">
+      <h2>Other items (admin)</h2>
+      <p class="hint">Type any item, quantity and price each.</p>
+      <div id="extraList"></div>
+      <button type="button" class="linkbtn" id="extraAdd">+ Add custom line</button>
+    </div>
     <div class="card" id="customReq">
       <h2>Other / Custom Request</h2>
       <p class="hint">Looking for something that isn't on the menu? Select this option and describe what you have in mind in the Special Notes section at the bottom. Because of seasonal ingredients and my current kitchen capacity, I can't promise every request, so I'll reach out to let you know if I can make it happen. There's no charge to submit a request, and nothing is due until you and I have agreed on the details.</p>
@@ -272,7 +294,8 @@ const money = (n) => CONFIG.currency + n.toFixed(2);
 const DEMO = CONFIG.scriptUrl.startsWith("PASTE_");
 
 const TIP_PRESETS = [1, 2, 3];
-const state = { customDate: "", customWindow: "", calOpen: false, calMonth: null, winSig: null, credit: 0, custName: "", due: 0, creditUsed: 0, tipOn: false, tipChoice: null, vipPct: 0, discSeq: 0, optedIn: false, optSeq: 0, pickup: null, payment: null, giftSel: new Set(), giftSig: null, qty: {}, menuSig: null,
+const ADMIN_URL = /(^|[?&#])admin\b/i.test(location.search + location.hash);
+const state = { admin: false, pin: "", ovr: {}, extra: [], overList: [], customDate: "", customWindow: "", calOpen: false, calMonth: null, winSig: null, credit: 0, custName: "", due: 0, creditUsed: 0, tipOn: false, tipChoice: null, vipPct: 0, discSeq: 0, optedIn: false, optSeq: 0, pickup: null, payment: null, giftSel: new Set(), giftSig: null, qty: {}, menuSig: null,
                 status: { capacity: {}, used: {}, pickupDate: "", menu: [] }, refs: {} };
 
 function h(tag, props, ...kids) {
@@ -315,16 +338,33 @@ const cfg = () => Object.assign({
 // Friends & family: if this customer's phone is on the Customers tab, their % applies to items marked VIP = Yes,
 // but only when it is better than the item's own sale discount (they never stack). The server re-checks all of this.
 const vipPct = () => state.vipPct || 0;
-const effPct = (it) => (it.vip !== false && vipPct() > (it.pct || 0)) ? vipPct() : (it.pct || 0);
+const effPct = (it) => {
+  if (gifted()) return 100;
+  const o = ovrOf(it);
+  if (o !== null) return o < it.price ? roundC((1 - o / it.price) * 100) : 0;
+  return (it.vip !== false && vipPct() > (it.pct || 0)) ? vipPct() : (it.pct || 0);
+};
 const vipActive = () => vipPct() > 0 && menuOf().some(c => c.items.some(it => it.vip !== false && vipPct() > (it.pct || 0)));
 const roundC = (n) => Math.round(n * 100) / 100;
 const unitPrice = (it) => {
+  if (gifted()) return 0;
+  const o = ovrOf(it);
+  if (o !== null) return o;
   const p = effPct(it);
   if (p <= 0) return it.price;
   if (p === (it.pct || 0) && typeof it.salePrice === "number") return it.salePrice;
   return roundC(it.price * (1 - p / 100));
 };
 // BABS Bakery Credit (Customers tab): covers as much of the order total as it can. The server re-checks all of this.
+// Admin: "Gifted" payment = everything $0; a typed price overrides an item; custom lines are typed in.
+const gifted = () => state.admin && state.payment === "Gifted";
+const ovrOf = (it) => {
+  if (!state.admin) return null;
+  const v = state.ovr[it.id];
+  if (v === undefined || String(v).trim() === "" || isNaN(+v) || +v < 0) return null;
+  return roundC(+v);
+};
+const extraLines = () => state.admin ? state.extra.map(x => ({ item: String(x.item || "").trim(), qty: Math.floor(+x.qty || 0), price: roundC(+x.price || 0) })).filter(x => x.item) : [];
 const creditBal = () => state.credit > 0 ? state.credit : 0;
 const fmtPct = (n) => String(Math.round(n * 100) / 100); // 10 -> "10", 12.5 -> "12.5"
 
@@ -343,12 +383,12 @@ function syncTip() {
 
 // The tip question only shows once at least one menu item is selected (not for a custom-request-only order).
 function tipHidden() {
-  return !menuOf().some(c => c.items.some(it => (state.qty[it.id] || 0) > 0));
+  return !menuOf().some(c => c.items.some(it => (state.qty[it.id] || 0) > 0)) && !extraLines().length;
 }
 
 // The tip the customer has chosen (0 if none). Presets are $1/$2/$3; "custom" reads the typed amount.
 function tipAmt() {
-  if (!state.tipOn || state.tipChoice === null || tipHidden()) return 0;
+  if (!state.tipOn || state.tipChoice === null || tipHidden() || gifted()) return 0;
   let v = state.tipChoice === "custom" ? parseFloat($("f-tip").value) : state.tipChoice;
   if (!(v > 0)) return 0;
   return roundC(Math.min(v, 500));
@@ -359,13 +399,14 @@ const isoOf = (d) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2
 function calRange() {
   const c = cfg(), t = new Date();
   const add = (n) => isoOf(new Date(t.getFullYear(), t.getMonth(), t.getDate() + n));
-  return { min: c.customMin || add(Math.max(0, +c.cutoffDays || 0) + 1), max: c.customMax || add(60) };
+  return { min: state.admin ? add(0) : c.customMin || add(Math.max(0, +c.cutoffDays || 0) + 1), max: c.customMax || add(60) };
 }
 // Can this date be chosen? (not too soon, not too far ahead, not a blocked day). The server checks this again.
 function dateOk(iso) {
   const c = cfg(), r = calRange();
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
   if (!m || iso < r.min || iso > r.max) return false;
+  if (state.admin) return true; // admin: no blocked days or cutoff
   if ((c.customBlockedDays || []).indexOf(new Date(+m[1], +m[2] - 1, +m[3]).getDay()) !== -1) return false;
   return !(c.customBlockedRanges || []).some(x => iso >= x[0] && iso <= x[1]);
 }
@@ -410,6 +451,24 @@ function renderWindows() {
   }
   [...$("windows").children].forEach(l => { const i = l.querySelector("input"); i.checked = i.value === state.customWindow; l.classList.toggle("on", i.checked); });
 }
+function renderExtra() {
+  $("extraCard").classList.toggle("hidden", !state.admin);
+  const box = $("extraList");
+  if (box.childElementCount === state.extra.length) return; // only rebuild when a line is added or removed
+  box.textContent = "";
+  state.extra.forEach((x, i) => {
+    const nm = h("input", { placeholder: "Item", "aria-label": "Item" }); nm.value = x.item;
+    const q = h("input", { type: "number", min: "1", step: "1", "aria-label": "Quantity" }); q.value = x.qty;
+    const pr = h("input", { type: "number", min: "0", step: "0.01", inputmode: "decimal", placeholder: "$ each", "aria-label": "Price each" }); pr.value = x.price;
+    const del = h("button", { type: "button", "aria-label": "Remove line" }, "×");
+    nm.addEventListener("input", () => { x.item = nm.value; update(); });
+    q.addEventListener("input", () => { x.qty = q.value; update(); });
+    pr.addEventListener("input", () => { x.price = pr.value; update(); });
+    del.addEventListener("click", () => { state.extra.splice(i, 1); box.textContent = ""; update(); });
+    box.append(h("div", { class: "xline" }, nm, q, pr, del));
+  });
+}
+
 function renderCustomWhen() {
   const show = !!(state.pickup && !state.pickup.limited);
   $("customWhen").classList.toggle("hidden", !show);
@@ -499,6 +558,7 @@ function build() {
     menuOf().forEach(cat => cat.items.forEach(it => { for (let n = 1; n <= (state.qty[it.id] || 0); n++) state.giftSel.add(it.id + "#" + n); }));
     state.giftSig = null; update();
   });
+  $("extraAdd").addEventListener("click", () => { state.extra.push({ item: "", qty: 1, price: "" }); update(); });
   $("calBtn").addEventListener("click", () => { state.calOpen = !state.calOpen; renderCal(); });
   $("f-custom").addEventListener("change", () => { state.customReq = $("f-custom").checked; update(); });
   $("f-gift").addEventListener("change", () => {
@@ -509,7 +569,7 @@ function build() {
 
 // Payment choices come from the sheet. Only rebuilds when the list changed; keeps the person's choice if it still exists.
 function renderPayments() {
-  const list = cfg().payments || [];
+  const list = (cfg().payments || []).concat(state.admin ? ["Cash at pickup", "Gifted"] : []);
   const sig = JSON.stringify(list);
   if (sig === state.paySig) return;
   state.paySig = sig;
@@ -523,6 +583,7 @@ function renderPayments() {
     input.addEventListener("change", () => {
       state.payment = name;
       [...pay.children].forEach(l => l.classList.toggle("on", l === label));
+      update(); // "Gifted" changes the prices
     });
     pay.append(label);
   });
@@ -531,7 +592,7 @@ function renderPayments() {
 // Builds the menu cards from the sheet. Only rebuilds when the menu itself changed.
 function renderMenu() {
   const menu = menuOf();
-  const sig = JSON.stringify([cfg().fullMessage, vipPct(), menu.map(c => [c.name, c.items.map(i => [i.id, i.name, i.desc, i.price, i.pct, i.salePrice, i.vip])])]);
+  const sig = JSON.stringify([cfg().fullMessage, vipPct(), state.admin, gifted(), menu.map(c => [c.name, c.items.map(i => [i.id, i.name, i.desc, i.price, i.pct, i.salePrice, i.vip])])]);
   if (sig === state.menuSig) return;
   state.menuSig = sig;
 
@@ -559,6 +620,11 @@ function renderMenu() {
       minus.addEventListener("click", () => { state.qty[it.id]--; update(); });
       plus.addEventListener("click", () => { state.qty[it.id]++; update(); });
       const left = h("span", { class: "left hidden" });
+      const ovrIn = state.admin ? h("input", { class: "ovr", type: "number", min: "0", step: "0.01", inputmode: "decimal", placeholder: "Set price", "aria-label": "Price for " + it.name }) : null;
+      if (ovrIn) {
+        ovrIn.value = state.ovr[it.id] !== undefined ? state.ovr[it.id] : "";
+        ovrIn.addEventListener("input", () => { state.ovr[it.id] = ovrIn.value; update(); });
+      }
       const row = h("div", { class: "item" },
         h("div", {}, h("div", { class: "nm" }, it.name),
           it.desc ? h("div", { class: "ds" }, it.desc) : "",
@@ -566,7 +632,7 @@ function renderMenu() {
             effPct(it) > 0
               ? [h("span", { class: "was" }, money(it.price)), h("span", { class: "now" }, money(unitPrice(it))), h("span", { class: "off" }, fmtPct(effPct(it)) + "% OFF")]
               : money(it.price),
-            left)),
+            left), ovrIn || ""),
         h("div", { class: "stepper" }, minus, val, plus),
         h("span", { class: "soldtag" }, "Sold Out"));
       box.append(row);
@@ -657,8 +723,10 @@ function update() {
   renderMenu();
   renderPayments();
   renderDynamicText();
-  const st = state.status, closed = !!st.wedClosed;
-  const customClosed = !!st.customClosed, fullyClosed = closed && customClosed && !pick2();
+  document.body.classList.toggle("admin", state.admin);
+  renderExtra();
+  const st = state.status, closed = !!st.wedClosed && !state.admin;
+  const customClosed = !!st.customClosed && !state.admin, fullyClosed = closed && customClosed && !pick2();
   CONFIG.pickupOptions.forEach(o => {
     if (o.limited) return;
     o.small.textContent = customClosed ? "Custom orders are not available this week." : o.note;
@@ -743,23 +811,28 @@ function update() {
   renderCustomWhen();
 
   let total = 0, wasSum = 0;
+  const overList = []; // admin: what is over capacity / over its limit (warning only)
   menuOf().forEach(cat => {
     const r = state.refs[cat.name];
     if (!r) return;
     const rem = catLimit(cat);
 
     // an item can't hold more than it has left (or anything if sold out)
-    cat.items.forEach(it => { state.qty[it.id] = Math.min(state.qty[it.id] || 0, itemLimit(it)); });
+    cat.items.forEach(it => { const q0 = state.qty[it.id] || 0; state.qty[it.id] = state.admin ? q0 : Math.min(q0, itemLimit(it)); });
     // clamp if the person switched to a limited pickup after picking items
     let sel = cat.items.reduce((s, it) => s + state.qty[it.id], 0);
-    for (let i = cat.items.length - 1; sel > rem && i >= 0; i--) {
+    for (let i = cat.items.length - 1; !state.admin && sel > rem && i >= 0; i--) {
       const it = cat.items[i], cut = Math.min(state.qty[it.id], sel - rem);
       state.qty[it.id] -= cut; sel -= cut;
     }
     const full = state.pickup && rem === 0;
     r.msg.classList.toggle("hidden", !full);
     r.box.classList.toggle("locked", !state.pickup || full);
-    if (state.pickup && state.pickup.limited && rem !== Infinity && rem > 0) {
+    if (state.admin && rem !== Infinity && sel > rem) {
+      r.badge.textContent = "⚠️ " + (sel - rem) + " over capacity";
+      r.badge.classList.remove("hidden");
+      overList.push(cat.name);
+    } else if (state.pickup && state.pickup.limited && rem !== Infinity && rem > 0) {
       r.badge.textContent = rem + " left this week";
       r.badge.classList.remove("hidden");
     } else r.badge.classList.add("hidden");
@@ -770,21 +843,25 @@ function update() {
       x.row.classList.toggle("soldout", soldOut);
       x.val.textContent = q;
       x.minus.disabled = q === 0;
-      x.plus.disabled = !state.pickup || sel >= rem || q >= lim;
-      const showLeft = !soldOut && lim !== Infinity;
-      x.left.textContent = lim + " left";
+      x.plus.disabled = !state.pickup || (!state.admin && (sel >= rem || q >= lim));
+      const overBy = state.admin && lim !== Infinity && q > lim ? q - lim : 0;
+      if (overBy) overList.push(it.name);
+      const showLeft = (!soldOut && lim !== Infinity) || overBy > 0;
+      x.left.textContent = overBy ? "⚠️ " + overBy + " over limit" : lim + " left";
       x.left.classList.toggle("hidden", !showLeft);
       total += q * unitPrice(it);
       wasSum += q * it.price;
     });
   });
+  extraLines().forEach(x => { total += x.qty * (gifted() ? 0 : x.price); wasSum += x.qty * x.price; });
+  state.overList = overList;
   renderGiftList();
   const hideTip = tipHidden();
   if (hideTip && state.tipOn) { state.tipOn = false; syncTip(); }
   $("tipWrap").classList.toggle("hidden", hideTip);
   const th = $("tipHint"); th.textContent = cfg().tipMessage || "";
   th.classList.toggle("hidden", !cfg().tipMessage);
-  const fee = $("f-gift").checked ? state.giftSel.size * cfg().giftFee : 0;
+  const fee = $("f-gift").checked && !gifted() ? state.giftSel.size * cfg().giftFee : 0;
   const saved = roundC(wasSum - total);
   const tip = tipAmt();
   $("total").textContent = money(roundC(total) + fee + tip);
@@ -829,27 +906,29 @@ function update() {
 function showErr(t) { const e = $("err"); e.textContent = t; e.classList.remove("hidden"); e.scrollIntoView({ behavior: "smooth", block: "center" }); }
 
 async function submit() {
-  if (state.status.wedClosed && state.status.customClosed && !pick2()) return; // preview mode: orders are closed
+  if (state.status.wedClosed && state.status.customClosed && !pick2() && !state.admin) return; // preview mode: orders are closed
   $("err").classList.add("hidden");
   // capitalize the first letter of each word ("lisa mowers" -> "Lisa Mowers"); the rest is left as typed (McDonald stays McDonald)
   $("f-name").value = $("f-name").value.trim().replace(/(^|[\s-])(\S)/g, (m, a, b) => a + b.toUpperCase());
   const name = $("f-name").value, email = $("f-email").value.trim();
   const lines = [];
   menuOf().forEach(cat => cat.items.forEach(it => {
-    if (state.qty[it.id] > 0) lines.push({ id: it.id, category: cat.name, item: it.name, qty: state.qty[it.id], price: unitPrice(it), origPrice: it.price, pct: effPct(it),
+    if (state.qty[it.id] > 0) lines.push({ id: it.id, category: cat.name, item: it.name, qty: state.qty[it.id], price: unitPrice(it), origPrice: it.price, pct: effPct(it), override: ovrOf(it),
       giftQty: $("f-gift").checked ? [...state.giftSel].filter(k => k.startsWith(it.id + "#")).length : 0 });
   }));
   if (!state.pickup) return showErr("Please choose a pickup option.");
   const customReq = $("f-custom").checked;
-  if (!lines.length && !customReq) return showErr("Please add at least one item to your order, or choose Other / Custom Request.");
+  const extra = extraLines();
+  if (state.admin && state.extra.some(x => String(x.item || "").trim() && (!(Math.floor(+x.qty) > 0) || String(x.price).trim() === "" || isNaN(+x.price) || +x.price < 0))) return showErr("Please give each custom line a quantity and a price.");
+  if (!lines.length && !customReq && !extra.length) return showErr("Please add at least one item to your order, or choose Other / Custom Request.");
   if (customReq && !$("f-notes").value.trim()) return showErr("For a custom request, please describe what you're looking for in the Special Notes section.");
   if (!name) return showErr("Please enter your name.");
-  if (!/^\S+@\S+\.\S+$/.test(email)) return showErr("Please enter a valid email so I can confirm your order.");
+  if ((!state.admin || email) && !/^\S+@\S+\.\S+$/.test(email)) return showErr("Please enter a valid email so I can confirm your order.");
   const phone = $("f-phone").value.trim();
-  if (phone.replace(/\D/g, "").length < 10) return showErr("Please enter a phone number with area code so I can reach you.");
+  if ((!state.admin || phone) && phone.replace(/\D/g, "").length < 10) return showErr("Please enter a phone number with area code so I can reach you.");
 
   update(); // make sure the credit / amount due are current
-  if (lines.length && state.due > 0 && !state.payment) return showErr(state.creditUsed > 0 ? "Please choose how you'll pay the remaining " + money(state.due) + "." : "Please choose a payment method.");
+  if ((lines.length || extra.length) && state.due > 0 && !state.payment) return showErr(state.creditUsed > 0 ? "Please choose how you'll pay the remaining " + money(state.due) + "." : "Please choose a payment method.");
   if (state.pickup.id === "Other") {
     if (!state.customDate || !dateOk(state.customDate)) return showErr("Please choose your custom pickup date from the calendar in Step 2.");
     if (!state.customWindow) return showErr("Please choose a time of day for your custom pickup in Step 2.");
@@ -859,14 +938,16 @@ async function submit() {
   const tip = tipAmt(); // already 0 for custom orders
   const gift = $("f-gift").checked;
   if (gift && !state.giftSel.size) return showErr("Please choose which items are gifts, or uncheck the gift box.");
-  const giftFee = gift ? state.giftSel.size * cfg().giftFee : 0;
+  const giftFee = gift && !gifted() ? state.giftSel.size * cfg().giftFee : 0;
+  if (state.admin && state.overList.length && !confirm("Heads up: this goes over capacity for " + state.overList.join(", ") + ". Place the order anyway?")) return;
   const btn = $("submit"); btn.disabled = true; btn.textContent = "Sending…";
   const payload = { name, email, phone, notes: $("f-notes").value.trim(),
                     pickup: state.pickup.id, pickupDate: activeDate() || "",
                     customDate: state.pickup.id === "Other" ? state.customDate : "", customWindow: state.pickup.id === "Other" ? state.customWindow : "",
                     payment: state.due === 0 && state.creditUsed > 0 ? "BABS Bakery Credit" : (state.payment || "None yet (custom request)"), customRequest: customReq,
                     whatsapp: state.optedIn ? "Already added" : ((document.querySelector("input[name=whatsapp]:checked") || {}).value || ""),
-                    gift, giftMessage: gift ? $("f-giftmsg").value.trim() : "", tip, items: lines };
+                    gift, giftMessage: gift ? $("f-giftmsg").value.trim() : "", tip, items: lines,
+                    admin: state.admin, pin: state.admin ? state.pin : "", customLines: extra };
   try {
     let res;
     if (DEMO) res = { ok: true, orderId: "DEMO", creditUsed: 0, total: roundC(lines.reduce((s, l) => s + l.qty * l.price, 0) + giftFee + tip), savings: roundC(lines.reduce((s, l) => s + l.qty * (l.origPrice - l.price), 0)), giftFee, tip, pickupDate: "" };
@@ -897,15 +978,19 @@ function finish(p, res) {
   const customOnly = !!res.customOnly;
   const cUsed = res.creditUsed > 0 ? res.creditUsed : 0, due = res.due !== undefined ? res.due : res.total;
   const paidByCredit = cUsed > 0 && due === 0;
-  const doneMsg = p.pickup === "Other"
+  const gift = p.payment === "Gifted", cash = p.payment === "Cash at pickup";
+  const doneMsg = p.pickup === "Other" && !res.admin
     ? "Your custom pickup request is in" + oid + ". It isn't confirmed yet. I'll review it and reach out to you, and I'll do my best to make it work!"
     : customOnly
       ? "Your custom request is in" + oid + ". It isn't confirmed yet. I'll review it and reach out to let you know if I can make it happen. Nothing is due until then!"
-      : (paidByCredit ? "Your order is in" + oid + ". It's paid in full with your BABS Bakery Credit, so nothing is due. See you at pickup!"
+      : (gift ? "Your order is in" + oid + ". This one is my gift to you, so nothing is due. Enjoy!"
+        : cash && due > 0 ? "Your order is in" + oid + ". Please bring " + money(due) + " in cash to pickup."
+        : paidByCredit ? "Your order is in" + oid + ". It's paid in full with your BABS Bakery Credit, so nothing is due. See you at pickup!"
         : "Your order is in" + oid + ". You'll get a message (WhatsApp or email) with payment details" + (cUsed > 0 ? " for the remaining " + money(due) : "") + ". Your order is officially locked in once payment is received.") +
         (p.customRequest ? " Your custom request isn't confirmed yet. I'll reach out to let you know if I can make it happen." : "");
   d.append(h("h2", {}, "Thank you, " + p.name.split(" ")[0] + "!"),
     h("div", {}, doneMsg),
+    res.admin ? h("div", { style: "margin-top:8px;font-style:italic;color:var(--muted)" }, "This order was submitted by Lis on your behalf." + (res.emailSent ? " Reply to the confirmation email with any questions." : "")) : "",
     res.emailSent ? h("div", { style: "margin-top:8px;color:var(--muted);font-size:.9rem" }, "A confirmation email was sent to " + p.email + ". If you don't see it, please check your spam folder.") : "",
     /^venmo/i.test(p.payment) && cfg().venmoUrl && due > 0 ? h("div", { class: "no-print", style: "margin-top:14px" },
       h("a", { href: cfg().venmoUrl, target: "_blank", rel: "noopener", style: "color:var(--accent-dark);font-weight:600" }, "Click here"),
@@ -916,6 +1001,7 @@ function finish(p, res) {
         if (l.pct > 0) r.lastChild.prepend(h("span", { class: "was" }, money(roundC(l.qty * l.origPrice))));
         return r;
       }),
+      (p.customLines || []).map(x => row(x.qty + " × " + x.item, money(gift ? 0 : roundC(x.qty * x.price)))),
       p.customRequest ? row("1 × Custom request (see notes below)", money(0)) : "",
       res.giftFee ? row("Gift packaging × " + p.items.reduce((s, l) => s + (l.giftQty || 0), 0), money(res.giftFee)) : "",
       res.tip > 0 ? row("Tip", money(res.tip)) : "",
@@ -925,7 +1011,7 @@ function finish(p, res) {
       cUsed > 0 ? row("BABS Bakery Credit applied", "−" + money(cUsed), "color:#2e7d32;font-weight:600") : "",
       cUsed > 0 ? row("Due today", money(due), "font-weight:700") : "",
       cUsed > 0 ? row("Credit balance remaining", money(res.creditLeft || 0), "color:var(--muted)") : "",
-      row("Pickup", p.pickup === "Other" ? dayName(res.pickupDate || p.customDate) + " (" + fmtDate(res.pickupDate || p.customDate) + "), " + (res.pickupTime || p.customWindow) + " · custom request, pending my review"
+      row("Pickup", p.pickup === "Other" ? dayName(res.pickupDate || p.customDate) + " (" + fmtDate(res.pickupDate || p.customDate) + "), " + (res.pickupTime || p.customWindow) + (res.admin ? "" : " · custom request, pending my review")
         : !customOnly ? dayName(res.pickupDate) + (res.pickupDate ? " (" + fmtDate(res.pickupDate) + ")" : "") + (res.pickupTime ? ", " + res.pickupTime : "") : "Custom (see notes below)", "font-weight:700;margin-top:6px"),
       customOnly ? "" : row("Payment", paidByCredit ? "Paid in full with BABS Bakery Credit" : p.payment, "color:var(--muted)"),
       p.notes ? h("div", { style: "flex-direction:column;gap:2px;color:var(--muted)" },
@@ -933,7 +1019,8 @@ function finish(p, res) {
         h("span", { style: "text-align:left;white-space:pre-wrap;color:var(--ink)" }, p.notes)) : ""),
     h("div", { class: "actions" },
       h("button", { class: "btn alt", type: "button", onclick: () => window.print() }, "Print receipt"),
-      h("a", { class: "btn", href: "https://babs.s.gy/order", target: "_top", onclick: () => {
+      h("a", { class: "btn", href: state.admin ? location.href : "https://babs.s.gy/order", target: "_top", onclick: () => {
+        if (state.admin) return; // admin: back to a blank admin form
         // remember the contact details for the next order in THIS tab only (filled in once, then forgotten)
         try { sessionStorage.setItem("babs_prefill", JSON.stringify({ name: p.name, email: p.email, phone: p.phone })); } catch (e) { /* storage blocked: fine */ }
       } }, "Place Another Order"),
@@ -960,6 +1047,23 @@ async function checkOptIn() {
   $("whatsapp").classList.toggle("hidden", yes);
   $("waMember").classList.toggle("hidden", !yes);
 }
+// Admin mode: the PIN is checked by the sheet (and again with every order). Remembered for this tab only.
+async function unlockAdmin(pin) {
+  pin = String(pin || "").trim();
+  if (!pin) return;
+  let ok = DEMO;
+  if (!DEMO) {
+    try { ok = !!(await (await fetch(CONFIG.scriptUrl + "?action=admin&pin=" + encodeURIComponent(pin))).json()).ok; } catch (e) { ok = false; }
+  }
+  $("pinErr").classList.toggle("hidden", ok);
+  if (!ok) { try { sessionStorage.removeItem("babs_pin"); } catch (e) { /* fine */ } return; }
+  state.admin = true; state.pin = pin;
+  try { sessionStorage.setItem("babs_pin", pin); } catch (e) { /* fine */ }
+  $("adminLock").classList.add("hidden"); $("adminOn").classList.remove("hidden");
+  state.menuSig = null; state.paySig = null; state.giftSig = null;
+  update();
+}
+
 // Friends & family discount: look the phone number up in the Customers tab once it has 10+ digits.
 async function checkDiscount() {
   if (DEMO) return;
@@ -988,11 +1092,17 @@ $("f-email").addEventListener("change", checkOptIn);
 $("f-phone").addEventListener("change", checkOptIn);
 
 build();
+if (ADMIN_URL) {
+  $("adminCard").classList.remove("hidden");
+  $("pinBtn").addEventListener("click", () => unlockAdmin($("f-pin").value));
+  $("f-pin").addEventListener("keydown", (e) => { if (e.key === "Enter") unlockAdmin($("f-pin").value); });
+  try { const sp = sessionStorage.getItem("babs_pin"); if (sp) unlockAdmin(sp); } catch (e) { /* fine */ }
+}
 // "Place Another Order": fill in the name, email and phone from the order just placed, then look up credit / discount / WhatsApp
 try {
   const pf = JSON.parse(sessionStorage.getItem("babs_prefill") || "null");
   sessionStorage.removeItem("babs_prefill");
-  if (pf) {
+  if (pf && !ADMIN_URL) {
     $("f-name").value = pf.name || ""; $("f-email").value = pf.email || ""; $("f-phone").value = pf.phone || "";
     checkDiscount(); checkOptIn();
   }
